@@ -65,6 +65,13 @@ class Settings(BaseSettings):
     # valid and are dead. An explicit value is the only reliable source.
     public_base_url: str = "http://127.0.0.1:8000"
 
+    # Return the verification token in the API response when email cannot be
+    # sent. Default OFF, and NOT tied to APP_ENV: an earlier version keyed this
+    # off `is_production`, which meant a deployment that forgot APP_ENV leaked a
+    # working token to anyone who registered. An explicit opt-in cannot be
+    # switched on by forgetting something.
+    expose_verification_token: bool = False
+
     @field_validator("secret_key")
     @classmethod
     def key_must_be_strong(cls, value: str) -> str:
