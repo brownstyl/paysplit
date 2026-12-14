@@ -86,17 +86,6 @@ class FakeProvider(PaymentProvider):
         return {}
 
 
-@pytest.fixture()
-def session():
-    engine = create_engine(normalize_url(DATABASE_URL), future=True)
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
-    with Session(engine) as s:
-        yield s
-        s.rollback()
-    engine.dispose()
-
-
 def _world(session: Session, salary_kobo: int = 60_000_000):
     """A user with a funded salary account, a wallet and a beneficiary."""
     user = User(
