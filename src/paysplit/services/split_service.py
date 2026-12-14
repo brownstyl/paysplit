@@ -15,6 +15,7 @@ entries along with the rest, so a half-applied split cannot exist.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timezone
 
@@ -22,6 +23,8 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
+log = logging.getLogger("paysplit.split")
 
 from paysplit.db.models import (
     Account,
@@ -252,6 +255,19 @@ def execute_split(
     execution.remaining = result["remaining"]
     execution.status = SplitStatus(result["status"])
     execution.finished_at = datetime.now(timezone.utc)
+
+    # Notification after the financial work is settled. Wrapped because a mail
+    # failure must never undo a completed split - the money has already moved.
+    try:
+        from paysplit.db.models import User
+        from paysplit.services import notifications
+
+        owner = session.get(User, salary.user_id)
+        if owner is not None:
+            notifications.split_completed(user=owner, execution=execution)
+    except Exception:  # pragma: no cover - notification is best-effort
+        log.exception("split notification failed for execution %s", execution.id)
+
     return execution
 
 
@@ -329,6 +345,7 @@ def _pay_beneficiary(
         transfer.status = TransferStatus.FAILED
         transfer.failure_reason = _short(exc)
         _reverse_to_salary(session, transfer, clearing, salary)
+        _notify_failure(session, transfer)
         return
     except httpx.HTTPError as exc:
         # Timeout, DNS, connection reset - all genuinely unknown. Same
@@ -344,6 +361,23 @@ def _pay_beneficiary(
 def _short(exc: Exception, limit: int = 200) -> str:
     text = f"{type(exc).__name__}: {exc}"
     return text[:limit]
+
+
+def _notify_failure(session: Session, transfer: Transfer) -> None:
+    """Tell the user their transfer failed and the money is back.
+
+    Best-effort: the reversal is already booked, so a mail failure changes
+    nothing financially.
+    """
+    try:
+        from paysplit.db.models import User
+        from paysplit.services import notifications
+
+        owner = session.get(User, transfer.user_id)
+        if owner is not None:
+            notifications.transfer_failed(user=owner, transfer=transfer)
+    except Exception:  # pragma: no cover
+        log.exception("failure notification failed for transfer %s", transfer.id)
 
 
 def _reverse_to_salary(
