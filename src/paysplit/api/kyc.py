@@ -95,10 +95,21 @@ def start_verification(
         log.warning("kyc start failed for user %s: %s", user.id, exc)
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
 
-    user.kyc_status = _STATE_TO_STATUS[result.state]
-    user.kyc_provider = provider.name
-    user.kyc_reference = result.reference or user.kyc_reference
+    new_status = _STATE_TO_STATUS[result.state]
 
+    # Never downgrade an already-approved identity on an ambiguous result.
+    # Only an explicit rejection may revoke approval. Without this, re-running a
+    # lookup whose status we don't recognise would silently lock a verified user
+    # out of money movement - which is exactly what happened with "pending_review"
+    # being written over an approved account.
+    if user.kyc_status is KycStatus.APPROVED and new_status is not KycStatus.REJECTED:
+        new_status = KycStatus.APPROVED
+
+    user.kyc_status = new_status
+    user.kyc_provider = provider.name
+    # Keep the previous reference if the provider did not supply one; the webhook
+    # matches on this field, so overwriting it with None breaks reconciliation.
+    user.kyc_reference = result.reference or user.kyc_reference
     # Recorded without the identifier: "user X started a bvn check" is auditable
     # without turning the audit table into a store of BVNs.
     audit.record(
