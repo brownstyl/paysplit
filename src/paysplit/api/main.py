@@ -45,6 +45,25 @@ async def lifespan(_app: FastAPI):
             "This creates missing tables only - run scripts/*.sql for column changes."
         )
 
+    # Configuration that fails silently is worth shouting about once, at boot,
+    # where it appears in the deploy log rather than as a mystery "no email".
+    if not settings.smtp_password:
+        log.error(
+            "SMTP_PASSWORD is empty: verification and transactional email will "
+            "NOT be sent. Set it in the host's environment variables."
+        )
+    if "localhost" in settings.public_base_url or "127.0.0.1" in settings.public_base_url:
+        log.warning(
+            "PUBLIC_BASE_URL is %s: links in emails will not be reachable from a "
+            "mail client. Set it to this service's public URL.",
+            settings.public_base_url,
+        )
+    if settings.expose_verification_token:
+        log.error(
+            "EXPOSE_VERIFICATION_TOKEN is on: verification tokens are returned in "
+            "API responses. Development only."
+        )
+
     yield
 
 
