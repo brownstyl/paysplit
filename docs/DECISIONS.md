@@ -1,6 +1,15 @@
 # Decisions
+
 A running log of what I decided, why, and what I rejected. Written as I go so the
 reasoning is on the record rather than reconstructed at the end.
+
+Three parts: the running log (dated, in the order things came up), then **tooling and
+structure**, then the **decisions that carry correctness** — money handling, idempotency,
+and the data model.
+
+Every decision below names what it rejected and why. Where something is unverified it says
+so, because a claim a reviewer can check and find false costs more than the gap it was
+hiding.
 
 ---
 
@@ -477,4 +486,189 @@ The reasoning is that liveness answers "is there a live face in this photo", not
 face belong to the person whose BVN we checked". Letting liveness approve identity would
 mean a photograph of any living person satisfies KYC. The two checks are separate and the
 order is enforced in code, not documented and hoped for.
+
+---
+
+# Part 1 — Tooling and structure
+
+## Python + FastAPI
+
+FastAPI generates the OpenAPI spec from the code itself, and the spec is a required
+deliverable. That matters more than it sounds: a hand-written spec drifts from the
+implementation within a day, and a spec generated from the route definitions cannot lie
+about what exists.
+
+It also gives an interactive `/docs` page, so a frontend developer can try a request
+without me writing a client, and Pydantic validates input at the boundary — most of the
+"validated inputs" requirement is a type annotation rather than a code branch.
+
+**Rejected: Go.** Better runtime characteristics, but the same API surface means far more
+boilerplate in three days, and I would have spent my time on serialisation instead of the
+allocation engine, which is what is actually being graded.
+
+## `uv` for everything
+
+One tool for the Python version, the environment, and dependencies, with a lockfile. A
+reviewer who runs `uv sync` gets the exact versions I tested against — no "works on my
+machine" from a partially-pinned requirements file.
+
+## `src/` layout
+
+`src/paysplit/` rather than a top-level `paysplit/`. This forces the package to be imported
+as an installed package rather than by accident from the working directory, which catches
+path mistakes locally instead of on deploy. It also draws a clean line between application
+code, tests, and configuration.
+
+## Python version
+
+`requires-python = ">=3.13"` and `PYTHON_VERSION=3.13` on Render.
+
+My local environment runs a newer interpreter, and I checked whether that mattered before
+narrowing the pin. It doesn't: nothing in the codebase needs anything past 3.13, and a
+free host is far more likely to offer a stable 3.13 than a brand-new release. Pinning the
+requirement to what the deployment provides is the safer direction.
+
+---
+
+# Part 2 — The decisions that carry correctness
+
+## Salary is detected per deposit, never from a balance
+
+The obvious design is "when the account balance goes up, split the difference". It is
+wrong, because a balance changes for reasons that have nothing to do with new salary — a
+wallet move back to the salary account, a refund, a correction. Diffing a balance cannot
+tell new money from rearranged money.
+
+Each deposit carries its own provider reference instead, and that reference is what
+remembers "already handled". It is the reason the same salary can never be split twice,
+and it is why the constraint that matters is unique on `provider_reference`, not on a date.
+
+## The engine does no I/O — because a timeout is a duplicate
+
+The engine calculates; it never sends money. Suppose it did both. The calculation runs,
+the transfer call to the bank is slow, the request times out, and something retries by
+calling the function again. The maths runs again — and mother is paid ₽100,000 twice.
+
+Run a pure calculation twice and you get the same answer, and nobody is harmed. Separating
+the arithmetic from the transfer is what lets me protect only the dangerous step with
+idempotency, instead of trying to make the whole thing idempotent.
+
+Concretely: transfers carry a derived key of `salary_reference:rule_id`. A retry after a
+crash recomputes the same key and the provider collapses it. A random UUID stored
+elsewhere only protects retries that remember to look it up.
+
+## Skip, never part-pay
+
+If the funds remaining cannot cover a rule's full request, that rule is **skipped** and
+recorded with its requested and available amounts, and evaluation continues to the next
+rule.
+
+**Rejected: partially paying.** It produces a state the user never asked for — half a
+rent payment — and every downstream reconciliation now has to reason about partial
+obligations. Skipping is a clean "this did not happen, here is why".
+
+**Rejected: rejecting the whole split.** One over-sized rule would block every other rule
+from running, so a single mistake freezes the entire pay cycle.
+
+## Rounding floors, and the residual stays put
+
+Percentages are parsed exactly and floored. The sum of allocations can therefore never
+exceed the salary, which is the one invariant that must hold no matter what.
+
+The fractions are not redistributed. A percentage rule that silently pays slightly more
+than its stated percentage is impossible to explain on a receipt.
+
+---
+
+# Part 3 — Payments, data and infrastructure
+
+## Payments: HePaid was unreachable, Monnify and Paystack did not happen either
+
+This is the honest version of the biggest gap in the submission.
+
+The brief supplied a HePaid sandbox key and a documentation link. The link as received had
+a space inside the hostname (`https://hepa id-docs.tobee.dev/`), and removing it did not
+give me a host that resolved. I could not create a HePaid account, so I could never
+confirm their endpoint paths, payload shapes, or signature scheme.
+
+I then tried to route around it with two other Nigerian sandboxes — **Monnify**, then
+**Paystack**. Neither came together inside the timebox: both need merchant/business
+onboarding before a sandbox key is useful, and that step was not something I could
+complete in the window I had. So the "just use another provider" fallback was not available
+either.
+
+What I did instead of faking it:
+
+- Kept the `PaymentProvider` port (`create_virtual_account`, `pay_in`, `transfer`,
+  `verify_webhook`, `parse_webhook`) and wrote the HePaid adapter against the documented
+  shape, with endpoint paths clearly marked as unconfirmed.
+- Built `/sandbox/*` endpoints that exercise the **real ledger**, not a mock: a pay-in
+  posts `platform → salary` exactly as a real deposit would, and the split that follows is
+  the same code path a webhook triggers.
+- Documented the webhook contract HePaid would need to implement
+  (`docs/HEPAID_WEBHOOK.md`), and marked `HEPAID_WEBHOOK_SECRET` empty so the endpoint
+  fails closed with 401 rather than accepting anything.
+
+**Rejected: a fake provider that always returns success.** It would have made the demo look
+complete and proved nothing — the transfer path would "pass" while never touching a real
+API, and a reviewer would reasonably assume it had been tested. A visibly unintegrated
+provider with a working port is a smaller lie than a convincing mock.
+
+**Rejected: silently switching to another provider's API shape.** Without a key I could not
+test it either, so it would have replaced one set of unverified endpoints with another,
+while making the writeup name a provider I had never reached.
+
+The consequence is stated plainly in the verification section: beneficiary transfers are
+unproven, and the demo uses wallet destinations, which never leave the platform.
+
+## Supabase Postgres, reached only through the backend
+
+The API is the only thing that talks to the database. Clients never hold a database
+credential: everything goes through an authenticated HTTP request, where ownership is
+checked by `user_id` on every query.
+
+**Known gap, and I would fix this first with more time:** tables created by `create_all` and
+by the migration scripts do not have row-level security enabled. Supabase's Data API is a
+separate surface, and if the `public` schema is exposed there, RLS is the setting that stops
+it serving rows directly. That should be enabled on every table and the Data API disabled
+explicitly, rather than relying on no one calling it. It is a configuration change, not a
+code change — but it is the kind of default worth stating rather than assuming.
+
+## A webhook with no secret fails closed
+
+`verify_webhook` returns `False` when no secret is configured, so every delivery gets 401.
+
+That is deliberate. A webhook that can move money must never accept an unauthenticated
+call, and "the secret isn't set yet" is not a reason to accept one — it is a reason to
+reject everything until it is. The log says so explicitly at startup and at rejection time.
+
+## A per-cycle split limit lives in the database, not in code
+
+"At most one automatic split per user per pay cycle" is a partial unique index:
+`(user_id, pay_cycle) WHERE trigger = 'automatic'`.
+
+Two workers processing two deposits at the same moment both read "no split yet" and both
+proceed. A service-level check cannot settle that race; the index can. The code keeps the
+check as well, purely so the caller gets a clean `cycle_already_split` answer rather than
+a constraint violation.
+
+---
+
+# Verification status
+
+**70 tests pass with zero skips**, against a dedicated Postgres database. That includes the
+engine's branches, ledger balance constraints, transfer idempotency, the once-per-cycle
+rule, admin authorisation, and Dojah status mapping and signature verification.
+
+Database-backed tests run against a separate `TEST_DATABASE_URL` and reset the schema per
+test; `tests/conftest.py` refuses to run them against anything whose name doesn't look like
+a test database, because they drop tables.
+
+Beyond the suite, the live deployment was exercised end to end through the sandbox
+endpoints: registration and email verification, KYC submission, salary pay-in, ledger
+balances, transaction history, CSV statement download, notifications, and the data export.
+
+**Not verified against a live provider:** beneficiary transfers. HePaid's documentation
+URL in the brief was malformed and its host never resolved, so the adapter implements the
+port but its endpoint contract is unconfirmed. See `docs/TOOL_CHOICE.md`.
 
