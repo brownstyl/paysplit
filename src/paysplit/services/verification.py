@@ -37,20 +37,15 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def issue(session: Session, *, user: User, base_url: str | None = None) -> str | None:
-    """Create a token and email it. Returns the plaintext token in non-production.
+def create_token(session: Session, *, user: User, ttl_hours: int = TOKEN_TTL_HOURS) -> str:
+    """Create a verification token in the caller's transaction. Sends nothing.
 
-    Revoking previous tokens first is what makes "resend" safe: only the newest
-    link works, so an old email sitting in an inbox cannot be used later.
-
-    `base_url` should come from settings (PUBLIC_BASE_URL). The argument exists
-    so tests can inject one.
+    Split from delivery on purpose. Everything that touches the database belongs
+    in the caller's transaction, so a failure rolls back the whole registration
+    rather than leaving an account with no usable token. Delivery happens after
+    the commit, where a mail failure cannot undo a valid account.
     """
-    from paysplit.config import get_settings
-
-    settings = get_settings()
-    link_base = base_url or settings.public_base_url
-    # Revoke anything outstanding for this user.
+    # Revoke anything outstanding for this user. Only the newest link should work.
     previous = session.scalars(
         select(EmailVerificationToken).where(
             EmailVerificationToken.user_id == user.id,
@@ -68,7 +63,7 @@ def issue(session: Session, *, user: User, base_url: str | None = None) -> str |
             user_id=user.id,
             purpose="verify_email",
             token_hash=_hash(token),
-            expires_at=now + timedelta(hours=TOKEN_TTL_HOURS),
+            expires_at=now + timedelta(hours=ttl_hours),
         )
     )
     session.flush()
@@ -80,6 +75,18 @@ def issue(session: Session, *, user: User, base_url: str | None = None) -> str |
         entity_type="user",
         entity_id=str(user.id),
     )
+    return token
+
+
+def deliver_token(*, user: User, token: str, base_url: str | None = None) -> str | None:
+    """Email a verification link. Returns the token only when exposure is enabled.
+
+    Call this AFTER the database transaction commits.
+    """
+    from paysplit.config import get_settings
+
+    settings = get_settings()
+    link_base = base_url or settings.public_base_url
 
     delivered = email.send_verification(
         to=user.email, first_name=user.first_name, token=token, base_url=link_base
@@ -106,6 +113,21 @@ def issue(session: Session, *, user: User, base_url: str | None = None) -> str |
         user.email,
     )
     return None
+
+
+def issue(session: Session, *, user: User, base_url: str | None = None) -> str | None:
+    """Create a token AND email it.
+
+    Convenience for callers that are not inside a larger transaction (resend).
+    Registration deliberately does not use this - it needs the token created
+    atomically with the user, then delivered afterwards.
+    """
+    token = create_token(session, user=user)
+    return deliver_token(user=user, token=token, base_url=base_url)
+
+
+def _legacy_issue(session: Session, *, user: User, base_url: str | None = None) -> str | None:
+    raise NotImplementedError("superseded by create_token + deliver_token")
 
 
 def consume(session: Session, *, token: str) -> User | None:
