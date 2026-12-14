@@ -52,17 +52,6 @@ pytestmark = [
 ]
 
 
-@pytest.fixture()
-def session():
-    engine = create_engine(normalize_url(DATABASE_URL), future=True)
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
-    with Session(engine) as s:
-        yield s
-        s.rollback()
-    engine.dispose()
-
-
 def _user_with_wallet(session: Session) -> tuple[User, Wallet]:
     user = User(
         email=f"idem{uuid.uuid4().hex[:8]}@example.com",
