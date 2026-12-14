@@ -64,6 +64,14 @@ class Settings(BaseSettings):
     mail_transport: str = "smtp"
     mail_api_url: str = "https://api.zeptomail.com/v1.1/email"
 
+    # Dojah (Nigeria KYC: BVN / NIN / liveness).
+    # The secret key is sent raw in the Authorization header - no "Bearer".
+    dojah_app_id: str = ""
+    dojah_secret_key: str = ""
+    dojah_base_url: str = "https://sandbox.dojah.io"
+    # Webhook signing secret, which is NOT the same as the API secret key.
+    dojah_webhook_secret: str = ""
+
     # Absolute base URL used in emailed links, e.g. https://paysplit-api.onrender.com
     #
     # Not derived from the request: behind a proxy `request.base_url` often comes
