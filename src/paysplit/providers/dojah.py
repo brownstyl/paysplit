@@ -43,6 +43,12 @@ STATUS_MAP = {
     "complete": VerificationState.APPROVED,
     "completed": VerificationState.APPROVED,
     "successful": VerificationState.APPROVED,
+    # Dojah's basic lookup returns its verdict under `entity.status` and uses
+    # "success" rather than "successful" in some responses. Both are the same
+    # positive outcome; only the word differs.
+    "success": VerificationState.APPROVED,
+    "verified": VerificationState.APPROVED,
+    "ok": VerificationState.APPROVED,
     "failed": VerificationState.REJECTED,
     "failure": VerificationState.REJECTED,
     "rejected": VerificationState.REJECTED,
