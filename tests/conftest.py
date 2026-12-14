@@ -1,13 +1,18 @@
 """Shared test configuration.
 
-The DB tests wrap each case in `drop_all` + `create_all`. That is right for a
-throwaway database and catastrophic for anything else, so this file refuses to
-run them unless the URL's *database name* looks like a test database, or it
-points at localhost.
+Two jobs:
 
-The check is on the parsed database name rather than a substring of the whole
-URL: a password or a query parameter containing "test" must not be enough to
-talk this into dropping a real database.
+1. **Safety.** The DB tests drop and recreate every table, so this refuses to
+   run unless the URL's *database name* clearly looks like a test database (or
+   points at localhost). Falling back to DATABASE_URL would aim that at app data.
+
+2. **One engine for the whole session.** Each test used to build and dispose its
+   own engine, which meant a TCP + TLS handshake to Supabase per test. That is
+   slow, and against a remote database it is also flaky: the connect step times
+   out intermittently, which reads as a random failure in an unrelated test.
+
+The `session` fixture here is used by every DB test module; they no longer define
+their own.
 """
 
 from __future__ import annotations
@@ -21,13 +26,13 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _load_env_file() -> None:
-    """Put `.env` into os.environ before the test modules import.
+    """Put TEST_DATABASE_URL from `.env` into os.environ.
 
     pytest does not read `.env`, and pydantic-settings only does so when
-    `get_settings()` is called - which the DB tests never call. Without this,
-    a `TEST_DATABASE_URL` in `.env` is silently invisible and every DB test
-    skips. Values already in the real environment win, so a one-off
-    `set TEST_DATABASE_URL=...` still overrides the file.
+    `get_settings()` is called — which these tests never call. Without this, a
+    configured URL is silently invisible and every DB test skips.
+    Only this one key is loaded; other values are secrets with no business in
+    the test process.
     """
     env_path = ROOT / ".env"
     if not env_path.exists():
@@ -40,8 +45,6 @@ def _load_env_file() -> None:
         key, _, value = line.partition("=")
         key = key.strip()
         value = value.strip().strip('"').strip("'")
-        # Only the test URL matters here; loading everything would put secrets
-        # in the environment for no reason.
         if key == "TEST_DATABASE_URL" and key not in os.environ:
             os.environ[key] = value
 
@@ -52,11 +55,8 @@ TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 
 
 def _database_name(url: str) -> str:
-    """Last path segment, without query or params. Empty if there isn't one."""
     path = url.split("?", 1)[0].rstrip("/")
-    # postgresql+psycopg://user:pass@host:port/dbname
-    tail = path.rsplit("/", 1)[-1]
-    return tail.lower()
+    return path.rsplit("/", 1)[-1].lower()
 
 
 def _host(url: str) -> str:
@@ -84,6 +84,46 @@ def pytest_configure(config: pytest.Config) -> None:
             "or a localhost instance. Do not point this at app data."
         )
 
-    # The test modules read TEST_DATABASE_URL; make sure nothing can fall back
-    # to DATABASE_URL and aim them somewhere real.
     os.environ.pop("DATABASE_URL", None)
+
+
+@pytest.fixture(scope="session")
+def _engine():
+    """One engine for the whole run.
+
+    pool_pre_ping replaces a connection the remote server has dropped, which is
+    the failure mode behind intermittent timeouts on a hosted database.
+    connect_timeout turns a dead route into a fast, legible error instead of a
+    10-second hang.
+    """
+    from sqlalchemy import create_engine
+
+    from paysplit.db.session import normalize_url
+
+    engine = create_engine(
+        normalize_url(TEST_DATABASE_URL),
+        future=True,
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 10},
+    )
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture()
+def session(_engine):
+    """A clean schema per test.
+
+    drop_all + create_all rather than a transaction rollback because DDL inside
+    a rolled-back transaction leaves Postgres in a state the next test trips on.
+    Cheap enough against one shared engine.
+    """
+    from sqlalchemy.orm import Session
+
+    from paysplit.db.models import Base
+
+    Base.metadata.drop_all(_engine)
+    Base.metadata.create_all(_engine)
+    with Session(_engine) as s:
+        yield s
+        s.rollback()

@@ -6,16 +6,19 @@ rate limited and both avoid leaking whether an email exists.
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from paysplit.auth.deps import current_user
+from paysplit.config import get_settings
 from paysplit.auth.security import (
     create_access_token,
     create_refresh_token,
@@ -25,7 +28,7 @@ from paysplit.auth.security import (
 )
 from paysplit.db.models import Account, AccountKind, User
 from paysplit.db.session import get_session
-from paysplit.services import audit
+from paysplit.services import audit, ratelimit, verification
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -76,6 +79,9 @@ class ProfileOut(BaseModel):
     kyc_status: str
     country: str | None = None
     phone: str | None = None
+    # Only populated on register/resend in development, when SMTP may be
+    # unconfigured. Never set in production.
+    verification_token: str | None = None
 
 
 class RefreshIn(BaseModel):
@@ -94,7 +100,14 @@ def _dupe_safe_error() -> HTTPException:
 # --------------------------------------------------------------- routes
 
 @router.post("/register", response_model=ProfileOut, status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterIn, session: Session = Depends(get_session)) -> ProfileOut:
+def register(
+    payload: RegisterIn,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> ProfileOut:
+    # Per-IP: the account does not exist yet, so there is no per-user key.
+    ratelimit.enforce("register", ratelimit.client_ip(request))
+
     existing = session.scalars(
         select(User).where(User.email == payload.email.lower())
     ).first()
@@ -115,15 +128,134 @@ def register(payload: RegisterIn, session: Session = Depends(get_session)) -> Pr
     # The clearing account is created up front so a failed transfer always has
     # somewhere to sit and be reversed out of.
     session.add(Account(user_id=user.id, kind=AccountKind.PROVIDER_CLEARING))
+
+    audit.record(session, user_id=user.id, action="account.registered", entity_type="user")
     session.commit()
 
-    # TODO: send verification email (ZeptoMail adapter). The token is generated
-    # by the mail service, not stored on the user, so it stays single-purpose.
-    return _profile(user)
+    # From settings, not the request: behind a proxy `request.base_url` reports
+    # http:// on an internal host, and the emailed link would be dead.
+    debug_token = verification.issue(
+        session, user=user, base_url=get_settings().public_base_url
+    )
+    session.commit()
+
+    return _profile(user, verification_token=debug_token)
+
+
+@router.get("/verify-email")
+def verify_email_landing(
+    token: str,
+    session: Session = Depends(get_session),
+) -> HTMLResponse:
+    """Landing page for the emailed link. Deliberately does NOT verify.
+
+    Mail providers - Gmail in particular - fetch links in a message to scan them.
+    If this GET consumed the token, the scanner would spend it before the user
+    ever clicked, and the real click would report "invalid or already used".
+
+    So GET is read-only: it checks the token is still usable and renders a button
+    that POSTs. Link scanners do not submit forms, so the token survives until a
+    human acts.
+    """
+    usable = _token_status(session, token)
+    if usable == "valid":
+        body = (
+            "<html><body style='font-family:system-ui;max-width:32rem;margin:4rem auto'>"
+            "<h2>Confirm your email</h2>"
+            "<p>Click below to finish verifying your PaySplit account.</p>"
+            f"<form method='post' action='/auth/verify-email?token={token}'>"
+            "<button type='submit' style='padding:.75rem 1.25rem;font-size:1rem;"
+            "background:#111;color:#fff;border:0;border-radius:.5rem;cursor:pointer'>"
+            "Verify my email</button></form></body></html>"
+        )
+    else:
+        body = (
+            "<html><body style='font-family:system-ui;max-width:32rem;margin:4rem auto'>"
+            "<h2>Link no longer valid</h2>"
+            "<p>This verification link has expired or has already been used.</p>"
+            "<p>Request a new one from the app.</p></body></html>"
+        )
+    return HTMLResponse(body, status_code=200 if usable == "valid" else 400)
+
+
+def _token_status(session: Session, token: str) -> str:
+    """Classify a token without consuming it."""
+    from paysplit.db.models import EmailVerificationToken
+
+    row = session.scalars(
+        select(EmailVerificationToken).where(
+            EmailVerificationToken.token_hash == hashlib.sha256(token.encode()).hexdigest()
+        )
+    ).first()
+    if row is None:
+        return "unknown"
+    return "valid" if row.is_valid else "spent"
+
+
+@router.post("/verify-email")
+def verify_email_code(
+    token: str | None = None,
+    payload: VerifyEmailIn | None = None,
+    session: Session = Depends(get_session),
+) -> dict[str, str]:
+    """Consume the token and verify the account.
+
+    Accepts the token either as a query parameter (the form in the landing page)
+    or in a JSON body (a client that handles verification itself).
+    """
+    raw = token or (payload.token if payload else None)
+    if not raw:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Missing token")
+
+    user = verification.consume(session, token=raw)
+    if user is None:
+        session.rollback()
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "This verification token is invalid, expired, or already used.",
+        )
+    session.commit()
+    return {"status": "verified", "email": user.email}
+
+
+class VerifyEmailIn(BaseModel):
+    token: str = Field(min_length=16, max_length=200)
+
+
+@router.post("/resend-verification")
+def resend_verification(
+    session: Session = Depends(get_session),
+    user: User = Depends(current_user),
+) -> dict[str, str]:
+    """Send a fresh link (FR-01: resend, subject to rate limits).
+
+    Rate limited per user, not per IP: the point is to stop one account spamming
+    its own inbox and our SMTP quota, and a user can move between networks.
+    """
+    ratelimit.enforce("resend_verification", str(user.id))
+
+    if user.email_verified:
+        return {"status": "already_verified"}
+
+    debug_token = verification.issue(
+        session, user=user, base_url=get_settings().public_base_url
+    )
+    session.commit()
+
+    return {"status": "sent", "debug_token": debug_token} if debug_token else {"status": "sent"}
 
 
 @router.post("/login", response_model=TokenOut)
-def login(payload: LoginIn, session: Session = Depends(get_session)) -> TokenOut:
+def login(
+    payload: LoginIn,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> TokenOut:
+    # Keyed on the submitted email as well as the IP. IP alone would let one
+    # attacker lock out everyone behind a shared NAT; email alone would let an
+    # attacker from many IPs spread attempts across accounts.
+    ratelimit.enforce("login", f"{payload.email.lower()}:{ratelimit.client_ip(request)}")
+
     user = session.scalars(
         select(User).where(User.email == payload.email.lower())
     ).first()
@@ -207,7 +339,7 @@ def update_profile(
     return _profile(user)
 
 
-def _profile(user: User) -> ProfileOut:
+def _profile(user: User, *, verification_token: str | None = None) -> ProfileOut:
     return ProfileOut(
         id=str(user.id),
         email=user.email,
@@ -217,4 +349,5 @@ def _profile(user: User) -> ProfileOut:
         kyc_status=user.kyc_status.value,
         country=user.country,
         phone=user.phone,
+        verification_token=verification_token,
     )

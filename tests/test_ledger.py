@@ -46,17 +46,6 @@ pytestmark = [
 
 
 @pytest.fixture()
-def session():
-    from paysplit.db.models import Base
-
-    engine = create_engine(normalize_url(DATABASE_URL), future=True)
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
-    with Session(engine) as s:
-        yield s
-        s.rollback()
-    engine.dispose()
-@pytest.fixture()
 def two_accounts(session):
     a = Account(kind=AccountKind.SALARY)
     b = Account(kind=AccountKind.WALLET)

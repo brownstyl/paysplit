@@ -17,6 +17,9 @@ from paysplit.api.transactions import router as transactions_router
 from paysplit.api.wallet_moves import router as wallet_moves_router
 from paysplit.api.webhooks import router as webhooks_router
 from paysplit.config import get_settings
+from paysplit.services.logging_setup import RequestContextMiddleware, configure_logging
+
+configure_logging()
 
 log = logging.getLogger("paysplit")
 settings = get_settings()
@@ -37,7 +40,10 @@ async def lifespan(_app: FastAPI):
         from paysplit.db.session import get_engine
 
         Base.metadata.create_all(get_engine())
-        log.warning("AUTO_CREATE_SCHEMA is on: schema created/verified at startup")
+        log.warning(
+            "AUTO_CREATE_SCHEMA is on: schema created/verified at startup. "
+            "This creates missing tables only - run scripts/*.sql for column changes."
+        )
 
     yield
 
@@ -52,6 +58,8 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
+
+app.add_middleware(RequestContextMiddleware)
 
 app.include_router(auth_router)
 app.include_router(dashboard_router)

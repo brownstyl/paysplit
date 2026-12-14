@@ -21,7 +21,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -33,6 +33,7 @@ from paysplit.providers.base import PaymentProvider
 from paysplit.providers.hepaid import HePaidProvider
 from paysplit.services.accounts import ensure_salary_account, new_reference
 from paysplit.services.deposits import record_deposit
+from paysplit.services import ratelimit
 
 router = APIRouter(prefix="/sandbox", tags=["sandbox"])
 
@@ -99,6 +100,7 @@ def approve_kyc(
 @router.post("/pay-in", response_model=PayInOut, dependencies=[Depends(require_sandbox)])
 def pay_in(
     payload: PayInIn,
+    request: Request,
     session: Session = Depends(get_session),
     user: User = Depends(current_user),
     provider: PaymentProvider = Depends(get_payment_provider),
@@ -108,6 +110,10 @@ def pay_in(
     Mirrors what the real webhook does: record the payment, post the ledger
     movement, then (optionally) run the split.
     """
+    # Even a sandbox pay-in gets a limit: it writes a real ledger movement, so
+    # an authenticated user looping it would inflate their own balance endlessly.
+    ratelimit.enforce("payin", str(user.id))
+
     if user.kyc_status is not KycStatus.APPROVED:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, "KYC must be approved before salary can arrive"

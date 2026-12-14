@@ -443,6 +443,37 @@ class WebhookEvent(Base):
     )
 
 
+class EmailVerificationToken(Base):
+    """A one-time email verification link.
+
+    Only the SHA-256 hash of the token is stored. A database leak therefore
+    yields no usable verification links - the same reasoning as storing
+    passwords hashed, applied to a credential that is also short-lived.
+
+    `used_at` rather than deleting the row: FR-01 requires that an invalid or
+    expired token does not verify an account, and keeping the row lets us tell
+    "already used" apart from "never existed" in the audit trail.
+    """
+
+    __tablename__ = "email_verification_tokens"
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # hex digest of the emailed token
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    @property
+    def is_valid(self) -> bool:
+        return self.used_at is None and self.expires_at > datetime.now(timezone.utc)
+
+
 class AuditLog(Base):
     __tablename__ = "audit_log"
 
