@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -28,6 +29,8 @@ from paysplit.services import audit, email
 
 TOKEN_TTL_HOURS = 24
 TOKEN_BYTES = 32
+
+log = logging.getLogger("paysplit.verification")
 
 
 def _hash(token: str) -> str:
@@ -83,10 +86,23 @@ def issue(session: Session, *, user: User, base_url: str | None = None) -> str |
     if delivered:
         return None
 
-    # Development affordance: SMTP is often unconfigured locally, and without a
-    # way to see the link nobody can test the flow. Never returned in production.
-    if not settings.is_production:
+    # The email could not be sent. Returning the token is a development
+    # convenience ONLY, and must be opted into explicitly (EXPOSE_VERIFICATION_TOKEN).
+    # Keying this off APP_ENV was wrong: a deployment that forgot to set it would
+    # hand a working token to anyone who registered, bypassing email verification
+    # entirely.
+    if settings.expose_verification_token:
+        log.warning(
+            "email delivery failed and EXPOSE_VERIFICATION_TOKEN is on: "
+            "returning token in the response. Never enable this in production."
+        )
         return token
+
+    log.error(
+        "verification email could not be sent to %s; the account is unverified "
+        "and the user must request a resend once email is configured",
+        user.email,
+    )
     return None
 
 
