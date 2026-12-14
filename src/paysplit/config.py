@@ -58,6 +58,12 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     mail_from: str = "noreply@talentnation.ai"
 
+    # "smtp" or "api". ZeptoMail exposes both, and many PaaS hosts block
+    # outbound port 587/465 - in that case SMTP can never work no matter how
+    # correct the credentials are, while HTTPS egress almost always does.
+    mail_transport: str = "smtp"
+    mail_api_url: str = "https://api.zeptomail.com/v1.1/email"
+
     # Absolute base URL used in emailed links, e.g. https://paysplit-api.onrender.com
     #
     # Not derived from the request: behind a proxy `request.base_url` often comes
