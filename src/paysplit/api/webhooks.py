@@ -112,6 +112,20 @@ async def dojah_webhook(
     return {"status": "processed" if record.processed_at else "unmatched"}
 
 
+@router.get("/hepaid")
+def hepaid_webhook_ping() -> dict[str, str]:
+    """URL verification.
+
+    Most providers confirm an endpoint exists before enabling it, with a GET.
+    Without this, registering the webhook fails at the verification step and no
+    POST is ever sent - which looks like "our webhook doesn't work".
+
+    Deliberately unauthenticated and side-effect free: it reveals nothing except
+    that this path exists.
+    """
+    return {"status": "ready", "endpoint": "hepaid"}
+
+
 @router.post("/hepaid", status_code=status.HTTP_200_OK)
 async def hepaid_webhook(
     request: Request,
