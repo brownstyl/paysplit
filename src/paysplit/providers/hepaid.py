@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import os
 from typing import Any
 
 import httpx
 
+from paysplit.config import get_settings
 from paysplit.providers.base import (
     PaymentProvider,
     TransferResult,
@@ -48,9 +48,16 @@ class HePaidProvider(PaymentProvider):
         webhook_secret: str | None = None,
         timeout: float = 20.0,
     ) -> None:
-        self._api_key = api_key or os.environ["HEPAID_KEY"]
-        self._base_url = (base_url or os.getenv("HEPAID_BASE_URL", "")).rstrip("/")
-        self._webhook_secret = webhook_secret or os.getenv("HEPAID_WEBHOOK_SECRET", "")
+        # Read through settings, not os.environ[...]: a missing key must not
+        # raise KeyError at construction time. Every endpoint that depends on the
+        # payment provider would 500 before doing anything, which looks like a
+        # broken route rather than a missing config value.
+        settings = get_settings()
+        self._api_key = api_key if api_key is not None else settings.hepaid_key
+        self._base_url = (base_url or settings.hepaid_base_url or "").rstrip("/")
+        self._webhook_secret = (
+            webhook_secret if webhook_secret is not None else settings.hepaid_webhook_secret
+        )
         self._timeout = timeout
 
     def _headers(self, idempotency_key: str | None = None) -> dict[str, str]:
