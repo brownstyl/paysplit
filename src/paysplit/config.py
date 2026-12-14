@@ -58,6 +58,13 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     mail_from: str = "noreply@talentnation.ai"
 
+    # Absolute base URL used in emailed links, e.g. https://paysplit-api.onrender.com
+    #
+    # Not derived from the request: behind a proxy `request.base_url` often comes
+    # back as http:// on an internal hostname, which produces links that look
+    # valid and are dead. An explicit value is the only reliable source.
+    public_base_url: str = "http://127.0.0.1:8000"
+
     @field_validator("secret_key")
     @classmethod
     def key_must_be_strong(cls, value: str) -> str:
