@@ -34,6 +34,11 @@ services:
         value: "true"
       - key: SECRET_KEY
         generateValue: true
+      # Absolute URL used in emailed verification links. Must be the public
+      # Render URL, not localhost - otherwise every link in every email is dead.
+      # Replace with your actual service URL.
+      - key: PUBLIC_BASE_URL
+        value: https://paysplit-api.onrender.com
       - key: DATABASE_URL
         sync: false
       - key: HEPAID_KEY
@@ -52,3 +57,8 @@ services:
         sync: false
       - key: MAIL_FROM
         value: noreply@talentnation.ai
+      # Development-only convenience. Must stay false on any public deployment:
+      # when true, a working verification token is returned to whoever registers,
+      # which bypasses email verification completely.
+      - key: EXPOSE_VERIFICATION_TOKEN
+        value: "false"
