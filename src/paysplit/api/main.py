@@ -11,7 +11,9 @@ from paysplit.api.admin import router as admin_router
 from paysplit.api.auth import router as auth_router
 from paysplit.api.dashboard import router as dashboard_router
 from paysplit.api.destinations import router as destinations_router
+from paysplit.api.export import router as export_router
 from paysplit.api.kyc import router as kyc_router
+from paysplit.api.notifications_api import router as notifications_router
 from paysplit.api.receipts import router as receipts_router
 from paysplit.api.sandbox import router as sandbox_router
 from paysplit.api.splits import router as splits_router
@@ -19,9 +21,14 @@ from paysplit.api.transactions import router as transactions_router
 from paysplit.api.wallet_moves import router as wallet_moves_router
 from paysplit.api.webhooks import router as webhooks_router
 from paysplit.config import get_settings
-from paysplit.services.logging_setup import RequestContextMiddleware, configure_logging
+from paysplit.services.logging_setup import (
+    RequestContextMiddleware,
+    configure_logging,
+    init_error_tracking,
+)
 
 configure_logging()
+init_error_tracking()
 
 log = logging.getLogger("paysplit")
 settings = get_settings()
@@ -86,7 +93,9 @@ app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(dashboard_router)
 app.include_router(destinations_router)
+app.include_router(export_router)
 app.include_router(kyc_router)
+app.include_router(notifications_router)
 app.include_router(splits_router)
 app.include_router(transactions_router)
 app.include_router(wallet_moves_router)
