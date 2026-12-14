@@ -482,6 +482,53 @@ class EmailVerificationToken(Base):
         return self.used_at is None and self.expires_at > datetime.now(timezone.utc)
 
 
+class Notification(Base):
+    """An in-app notification (FR-24).
+
+    Deliberately not tied to a foreign key on the action that caused it: a
+    notification outlives the thing it described (a deleted rule, a transfer
+    row), and cascade-deleting the user's history because they removed a wallet
+    would be surprising.
+    """
+
+    __tablename__ = "notifications"
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Stable event key, e.g. "split_completed". Preferences are matched on this.
+    event: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )
+
+
+class NotificationPreference(Base):
+    """Per-event email opt-out.
+
+    Absence of a row means "enabled", which keeps the table small and means a
+    user who never touched settings still receives everything mandatory. Only
+    an explicit opt-out is stored.
+    """
+
+    __tablename__ = "notification_preferences"
+
+    id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    event: Mapped[str] = mapped_column(String(50), nullable=False)
+    email_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "event", name="uq_notification_pref_user_event"),
+    )
+
+
 class AuditLog(Base):
     __tablename__ = "audit_log"
 
