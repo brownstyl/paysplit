@@ -83,6 +83,58 @@ def _emit(**fields) -> None:
         pass
 
 
+def init_error_tracking() -> bool:
+    """Initialise Sentry if a DSN is configured. Returns whether it initialised.
+
+    Optional by design: error tracking is an observability nicety, and a missing
+    SDK or an unreachable DSN must never prevent the service from booting.
+    """
+    try:
+        from paysplit.config import get_settings
+
+        dsn = get_settings().sentry_dsn
+    except Exception:  # pragma: no cover - settings already validated elsewhere
+        return False
+
+    if not dsn:
+        return False
+
+    try:
+        import sentry_sdk
+
+        sentry_sdk.init(
+            dsn=dsn,
+            traces_sample_rate=0.1,
+            environment=get_settings().app_env,
+            # Never send request bodies: they contain passwords, BVNs and
+            # account numbers.
+            send_default_pii=False,
+            before_send=_scrub,
+        )
+        log.info("sentry initialised")
+        return True
+    except ImportError:
+        log.warning("SENTRY_DSN is set but sentry-sdk is not installed; skipping")
+        return False
+    except Exception:  # pragma: no cover
+        log.exception("sentry initialisation failed; continuing without it")
+        return False
+
+
+def _scrub(event, hint):  # pragma: no cover - only runs inside sentry
+    """Drop anything that could carry credentials or PII."""
+    try:
+        request = event.get("request") or {}
+        request.pop("data", None)
+        request.pop("cookies", None)
+        headers = request.get("headers") or {}
+        for key in ("Authorization", "authorization", "Cookie", "cookie"):
+            headers.pop(key, None)
+    except Exception:
+        pass
+    return event
+
+
 def configure_logging(level: int = logging.INFO) -> None:
     """JSON-ish structured format for access logs, plain for everything else.
 
