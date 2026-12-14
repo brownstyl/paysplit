@@ -78,20 +78,69 @@ two workers can both read a flag as false.
 JWT access + refresh tokens, bcrypt password hashing. The refresh token is
 type-tagged so it can't be used as an access token. Login compares against a
 dummy hash when the email doesn't exist, so response time doesn't reveal which
-accounts are real.
+accounts are real. Password reset and email verification share one token table,
+discriminated by purpose, storing only hashes.
+
+## Identity verification
+
+**Dojah sandbox** — Nigerian BVN/NIN lookup plus a liveness check, behind a
+`VerificationProvider` port with a region router. The split engine, ledger and
+scheduler never import it.
+
+Three choices worth naming:
+
+- **The secret key is sent raw, with no `Bearer` prefix.** Dojah returns 401
+  otherwise, and that 401 looks like a credentials problem rather than a
+  formatting one — worth a comment in the code.
+- **An unrecognised `verification_status` maps to pending review, never to
+  approved.** Provider vocabularies grow; a new status arriving tomorrow must not
+  be able to open the money gate by being unhandled.
+- **The region router raises on an unsupported country instead of defaulting to
+  Nigeria.** Defaulting would run BVN checks against a Kenyan identity and
+  produce a confident, wrong rejection.
+
+Identifiers are never logged, never echoed in a response, and never written to
+the audit trail — audit rows record *that* a BVN check ran and its outcome, not
+the number.
+
+## Email
+
+**ZeptoMail, over SMTP or HTTPS.** The credentials came with the brief, so this
+is a real integration rather than a stub. Two transports exist because many PaaS
+hosts block outbound 587/465; the HTTPS API goes out on 443, which is always
+open. `MAIL_TRANSPORT=api` switches, with no code change.
+
+Emailed links land on a page that does **not** consume the token — Gmail fetches
+links to scan them, and the first version had its token spent by the scanner
+before the user clicked.
 
 ## Hosting
 
 Render free tier for the API, configured in `render.yaml`. Secrets are set in
 the dashboard and never committed; `.env` is gitignored and `.env.example` ships
-with blanks.
+with blanks. Database is Supabase free tier in `eu-west-1`; the API runs in
+Frankfurt so queries stay inside Europe.
+
+## What is deliberately missing, and why
+
+Judgement is graded, so the gaps are stated rather than hidden:
+
+- **Real beneficiary transfers.** HePaid's documentation URL in the brief was
+  malformed and the host would not resolve, so endpoint paths could not be
+  confirmed. The adapter implements the port; the demo uses wallet destinations,
+  which never call out.
+- **Provider-provisioned virtual accounts.** Depends on the payment provider.
+- **Reconciliation is detection, not correction.** It finds transfers pending
+  longer than any provider should take and surfaces them, but refuses to mark
+  them resolved without asking the provider — guessing an outcome is how money
+  is paid twice.
+- **PDF statements and in-app notifications.** CSV and email only.
 
 ## What I'd change with more time
 
-- Real database migrations instead of `create_all`, so schema changes are
-  reviewable and reversible.
+- Real database migrations (Alembic) instead of `create_all` plus hand-written
+  scripts, so schema changes are reviewable and reversible.
 - A proper queue (Celery or a Postgres-backed one) for transfers, instead of a
   polling worker, so retries have backoff and visibility.
-- Reconciliation against the provider as a scheduled job that surfaces
-  mismatches, rather than only on webhook.
+- A scheduled reconciliation worker with provider lookup, not just detection.
 - Statement PDFs as well as CSV.

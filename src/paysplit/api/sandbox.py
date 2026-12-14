@@ -94,6 +94,16 @@ def approve_kyc(
     # KYC approval is what unlocks the dedicated account in the real flow.
     ensure_salary_account(session, user)
     session.commit()
+
+    # Verification result is an FR-24 event. Best-effort: the status is already
+    # stored, so mail cannot undo it.
+    try:
+        from paysplit.services import notifications
+
+        notifications.verification_approved(user=user)
+    except Exception:  # pragma: no cover
+        pass
+
     return {"status": "approved"}
 
 

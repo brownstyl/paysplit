@@ -54,6 +54,7 @@ def issue(session: Session, *, user: User, base_url: str | None = None) -> str |
     previous = session.scalars(
         select(EmailVerificationToken).where(
             EmailVerificationToken.user_id == user.id,
+            EmailVerificationToken.purpose == "verify_email",
             EmailVerificationToken.used_at.is_(None),
         )
     ).all()
@@ -65,6 +66,7 @@ def issue(session: Session, *, user: User, base_url: str | None = None) -> str |
     session.add(
         EmailVerificationToken(
             user_id=user.id,
+            purpose="verify_email",
             token_hash=_hash(token),
             expires_at=now + timedelta(hours=TOKEN_TTL_HOURS),
         )
@@ -115,7 +117,9 @@ def consume(session: Session, *, token: str) -> User | None:
     """
     row = session.scalars(
         select(EmailVerificationToken).where(
-            EmailVerificationToken.token_hash == _hash(token)
+            EmailVerificationToken.token_hash == _hash(token),
+            # Purpose matters: a reset token must not verify an email address.
+            EmailVerificationToken.purpose == "verify_email",
         )
     ).first()
 

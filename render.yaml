@@ -57,6 +57,16 @@ services:
         sync: false
       - key: MAIL_FROM
         value: noreply@talentnation.ai
+        
+      # Nigeria KYC. Secret key is sent raw - no Bearer prefix.
+      - key: DOJAH_APP_ID
+        sync: false
+      - key: DOJAH_SECRET_KEY
+        sync: false
+      - key: DOJAH_BASE_URL
+        value: https://sandbox.dojah.io
+      - key: DOJAH_WEBHOOK_SECRET
+        sync: false
       # Development-only convenience. Must stay false on any public deployment:
       # when true, a working verification token is returned to whoever registers,
       # which bypasses email verification completely.

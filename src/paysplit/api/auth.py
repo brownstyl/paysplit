@@ -28,7 +28,7 @@ from paysplit.auth.security import (
 )
 from paysplit.db.models import Account, AccountKind, User
 from paysplit.db.session import get_session
-from paysplit.services import audit, ratelimit, verification
+from paysplit.services import audit, password_reset, ratelimit, verification
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -243,6 +243,106 @@ def resend_verification(
     session.commit()
 
     return {"status": "sent", "debug_token": debug_token} if debug_token else {"status": "sent"}
+
+
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
+
+@router.post("/forgot-password")
+def forgot_password(
+    payload: ForgotPasswordIn,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, str]:
+    """Start a password reset.
+
+    Keyed on the submitted email as well as the IP, and always returns the same
+    body: whether the account exists must not be observable from here.
+    """
+    ratelimit.enforce("forgot_password", f"{payload.email.lower()}:{ratelimit.client_ip(request)}")
+
+    password_reset.request_reset(session, email_address=payload.email)
+    session.commit()
+
+    return {"status": "If that address is registered, a reset email is on its way."}
+
+
+class ResetPasswordIn(BaseModel):
+    token: str = Field(min_length=16, max_length=200)
+    new_password: str = Field(min_length=8, max_length=128)
+    confirm_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def strong_enough(cls, value: str) -> str:
+        if value.lower() in {"password", "12345678", "qwertyui"}:
+            raise ValueError("password is too common")
+        return value
+
+    @field_validator("confirm_password")
+    @classmethod
+    def matches(cls, value: str, info) -> str:
+        if value != info.data.get("new_password"):
+            raise ValueError("passwords do not match")
+        return value
+
+
+@router.post("/reset-password")
+def reset_password(
+    payload: ResetPasswordIn,
+    session: Session = Depends(get_session),
+) -> dict[str, str]:
+    """Finish a reset. The token is single-use and short-lived."""
+    user = password_reset.complete_reset(
+        session, token=payload.token, new_password=payload.new_password
+    )
+    if user is None:
+        session.rollback()
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "This reset link is invalid, expired, or already used.",
+        )
+    session.commit()
+    return {
+        "status": "password_changed",
+        "detail": "Sign in with your new password. Existing sessions remain valid until they expire.",
+    }
+
+
+@router.get("/reset-password")
+def reset_password_landing(
+    token: str,
+    session: Session = Depends(get_session),
+) -> HTMLResponse:
+    """Landing page for the reset link. Same anti-scanner rule as verification.
+
+    GET checks only; the form POSTs to the real endpoint above.
+    """
+    from paysplit.db.models import EmailVerificationToken
+
+    row = session.scalars(
+        select(EmailVerificationToken).where(
+            EmailVerificationToken.token_hash == hashlib.sha256(token.encode()).hexdigest(),
+            EmailVerificationToken.purpose == "reset_password",
+        )
+    ).first()
+
+    if row is None or not row.is_valid:
+        return HTMLResponse(
+            "<html><body style='font-family:system-ui;max-width:32rem;margin:4rem auto'>"
+            "<h2>Link no longer valid</h2><p>This reset link has expired or been used.</p>"
+            "</body></html>",
+            status_code=400,
+        )
+
+    return HTMLResponse(
+        "<html><body style='font-family:system-ui;max-width:32rem;margin:4rem auto'>"
+        "<h2>Choose a new password</h2>"
+        "<p>Use the API client or Swagger <code>POST /auth/reset-password</code> "
+        f"with this token.</p><pre style='background:#f4f4f4;padding:1rem;"
+        f"overflow:auto'>{token}</pre></body></html>"
+    )
 
 
 @router.post("/login", response_model=TokenOut)

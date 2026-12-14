@@ -34,6 +34,84 @@ def get_payment_provider() -> PaymentProvider:
     return HePaidProvider()
 
 
+@router.post("/dojah", status_code=status.HTTP_200_OK)
+async def dojah_webhook(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict[str, str]:
+    """Identity-verification result from Dojah (FR-04, FR-05).
+
+    Same shape as the payments webhook, for the same reasons: verify, record,
+    then act, in one commit. A replayed event must not re-run the verdict.
+
+    The user is found by `kyc_reference`, never by an identity number from the
+    payload - a signed body is still data from outside, and we already know
+    which user we asked about.
+    """
+    from sqlalchemy import select as _select
+
+    from paysplit.db.models import User
+    from paysplit.providers.base import VerificationState
+    from paysplit.providers.dojah import DojahProvider
+    from paysplit.services import audit, notifications
+
+    body = await request.body()
+    provider = DojahProvider()
+
+    if not provider.verify_webhook(headers=dict(request.headers), body=body):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid signature")
+
+    try:
+        event = provider.parse_webhook(body=body)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Malformed payload") from exc
+
+    record = WebhookEvent(
+        provider=event["provider"],
+        provider_event_id=event["provider_event_id"] or "unknown",
+        event_type=event["event_type"],
+        payload=json.dumps(event["raw"], separators=(",", ":")),
+    )
+    session.add(record)
+    try:
+        session.flush()
+    except IntegrityError:
+        session.rollback()
+        return {"status": "duplicate"}
+
+    reference = event["reference"]
+    user = session.scalars(
+        _select(User).where(User.kyc_reference == reference)
+    ).first() if reference else None
+
+    if user is not None:
+        from paysplit.api.kyc import _STATE_TO_STATUS
+
+        user.kyc_status = _STATE_TO_STATUS.get(event["state"], user.kyc_status)
+        record.processed_at = _utcnow()
+
+        audit.record(
+            session,
+            user_id=user.id,
+            action="kyc.webhook",
+            entity_type="user",
+            entity_id=str(user.id),
+            detail=f"state: {event['state'].value}",
+        )
+
+        # A verification result is an FR-24 notification event.
+        try:
+            if user.kyc_status.value == "approved":
+                notifications.verification_approved(user=user)
+            elif user.kyc_status.value in {"rejected", "action_required"}:
+                notifications.verification_rejected(user=user)
+        except Exception:  # pragma: no cover - notification is best-effort
+            pass
+
+    session.commit()
+    return {"status": "processed" if record.processed_at else "unmatched"}
+
+
 @router.post("/hepaid", status_code=status.HTTP_200_OK)
 async def hepaid_webhook(
     request: Request,
