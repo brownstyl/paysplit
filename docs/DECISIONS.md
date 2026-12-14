@@ -350,3 +350,131 @@ that surfaces as a support ticket months later.
 **Rejected:** allowing unlimited automatic splits per cycle. Two deposits would each run
 the full rule set, which pays every beneficiary twice in the same month — the exact
 double-disbursement the brief calls out.
+
+---
+
+## 2026-12-14 — Email verification and password reset share one table
+
+Both are "a short-lived, single-use credential delivered by email". Same lifecycle, same
+threat model, same hashing. Two tables would mean two places to get expiry wrong and two
+migration scripts to keep in step.
+
+So one table with a `purpose` column, and **every lookup filters on it**. A reset token
+must not be able to verify an email address, and a verification token must not be able to
+change a password. That column is the whole safety of sharing.
+
+Reset tokens live 30 minutes, verification tokens 24 hours. The asymmetry is deliberate: a
+reset link is a credential to the entire account, so its window should be the shortest one
+that's still usable.
+
+**Rejected:** stateless signed tokens with no storage. They can't be revoked, and "resend"
+would leave the previous link alive — which for a password reset means an old email in an
+inbox stays a working key.
+
+---
+
+## 2026-12-14 — The verify link's GET does not consume the token
+
+The first version verified on the GET, which is what a user clicking a link wants. It broke
+in the most ordinary way possible: **Gmail fetches links in a message to scan them.** The
+scanner hit the endpoint, spent the single-use token, and the human's click then got
+"invalid or already used".
+
+Now the GET checks the token is still usable and renders a button; the button POSTs. Link
+scanners fetch, they don't submit forms. The cost is one extra click; the alternative is a
+verification flow that fails for exactly the users who use a real mail provider.
+
+**Rejected:** accepting the breakage as "fine for a demo". It would have failed during the
+demo, on the only flow the reviewer tries first.
+
+---
+
+## 2026-12-14 — Startup fails loudly on misconfigured mail, not silently
+
+A deployment with no `SMTP_PASSWORD` behaves identically to one with a wrong password:
+registration succeeds, no email arrives, and the user is stuck with no explanation. The
+only place the difference is visible is the server log.
+
+So the app logs an error at boot if `SMTP_PASSWORD` is empty, if `PUBLIC_BASE_URL` still
+points at localhost, or if token exposure is enabled. Configuration that fails silently is
+worth shouting about once, where someone is actually looking.
+
+**Rejected:** deriving the email base URL from `request.base_url`. Behind a proxy it
+reports `http://` on an internal hostname, producing links that look correct and are dead.
+An explicit `PUBLIC_BASE_URL` is the only reliable source.
+
+---
+
+## 2026-12-14 — Reconciliation detects, and refuses to guess
+
+A transfer with a timeout or 5xx response is stored as PENDING because we genuinely don't
+know whether it landed. Without provider API access, nothing resolves that state, so the
+money sits in clearing and the transaction says "pending" forever.
+
+`services/reconciliation.py` finds transfers pending longer than any provider should take
+and surfaces them. It **does not** mark them success or failed. Inventing an outcome is
+how a payment is paid twice or lost; a flagged transfer waiting for a human is slow and
+correct.
+
+`resolve_from_provider` is the seam: once the provider is reachable, a worker passes the
+real state and the transfer settles through the same `settle_transfer` used by webhooks.
+
+**Rejected:** auto-failing stale transfers after a timeout. It would clear the queue and
+lose every payment that actually succeeded.
+
+---
+
+## 2026-12-14 — Admin is a role, and admin routes answer 404 to non-admins
+
+Admin is `users.is_admin`, not a separate table: one identity system, one password policy,
+one audit trail. A parallel admins table doubles the places a session bug can hide.
+
+`require_admin` returns **404**, not 403. A normal user should not learn that `/admin/*`
+exists at all — a 403 confirms the surface and invites probing.
+
+Every admin action writes an audit row **with the admin's id**, so "who viewed this user's
+ledger" is answerable. Admin pay-in goes through `record_deposit`, the same function a real
+salary arrival uses, so an admin cannot create money the ledger can't balance.
+
+Admins are created by `scripts/make_admin.py`, never by an HTTP endpoint. A route that
+grants admin is one bug away from privilege escalation; a command requiring shell access is
+not reachable from the internet.
+
+---
+
+## 2026-12-14 — Dojah: unknown status never means approved
+
+The adapter maps Dojah's `verification_status` onto our own verification states. The
+important line is the default: **anything not in the map becomes `PENDING_REVIEW`**, not
+`APPROVED`.
+
+A provider's status vocabulary is not a closed set. If Dojah adds `verified_manually` next
+quarter, code that defaults to "unrecognised means fine" would approve identities it has
+never actually checked — silently, and only for the new status. Defaulting to review means
+a new status costs a support ticket instead of a fraudulent user.
+
+The mapping table is tested with deliberately junk inputs (`"something_new"`, `""`,
+`"0"`) asserting none of them ever produces APPROVED.
+
+**Rejected:** a `else: return APPROVED` fallback for "looks positive" strings. It reads
+fine and is exactly the bug.
+
+## 2026-12-14 — The region router raises instead of defaulting
+
+`for_country("KE")` raises `UnsupportedRegion` rather than falling back to the Nigerian
+adapter. A default would run a BVN lookup against a Kenyan identity and return a confident
+rejection, which is worse than an honest "we don't support that market yet".
+
+This is also the seam the scope document asks for: adding a market is one entry in
+`_ADAPTERS`, and nothing in the engine, ledger or scheduler changes.
+
+## 2026-12-14 — Liveness cannot approve an identity by itself
+
+The liveness endpoint requires KYC to be **already approved** before it will run, and a
+pass does not change that status.
+
+The reasoning is that liveness answers "is there a live face in this photo", not "does this
+face belong to the person whose BVN we checked". Letting liveness approve identity would
+mean a photograph of any living person satisfies KYC. The two checks are separate and the
+order is enforced in code, not documented and hoped for.
+
