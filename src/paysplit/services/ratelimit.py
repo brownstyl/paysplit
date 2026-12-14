@@ -96,6 +96,9 @@ LIMITER = RateLimiter(
         # One email per minute per user. Tight enough to protect the SMTP quota,
         # loose enough that a user who mistyped their address can recover.
         "resend_verification": (3, 300),
+        # Tighter than verification: each reset attempt sends mail to a
+        # third party's inbox, and is a credential-stuffing signal.
+        "forgot_password": (3, 900),
     }
 )
 
