@@ -18,6 +18,7 @@ Backend API only — the web and mobile apps are separate clients.
 - Automatic + manual execution, never twice for the same payment
 - Double-entry ledger; balances derived, never stored
 - Transaction history, receipts, CSV statements, dashboard summary
+- In-app notifications + per-event email preferences; user data export
 - Admin: stats, user list, user detail, platform salary view, test pay-in
 - Reconciliation detects stale transfers without guessing their outcome
 
@@ -135,6 +136,7 @@ that changes a column, a constraint or an index needs one of the scripts in
 | `2026-12-14_idempotency.sql` | drops `uq_salary_user_cycle`; adds `split_executions.pay_cycle`; creates `uq_auto_split_user_cycle` |
 | `2026-12-14_email_tokens.sql` | creates `email_verification_tokens` (with `purpose`) |
 | `2026-12-14_token_purpose.sql` | adds `purpose` if the table predates password reset |
+| `2026-12-14_notifications.sql` | creates `notifications` and `notification_preferences` |
 
 ## Run
 

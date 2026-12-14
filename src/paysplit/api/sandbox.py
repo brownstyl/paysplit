@@ -91,8 +91,13 @@ def approve_kyc(
     user.kyc_provider = "sandbox"
     session.commit()
 
-    # KYC approval is what unlocks the dedicated account in the real flow.
-    ensure_salary_account(session, user)
+    # KYC approval is what unlocks the dedicated account in the real flow. Try
+    # the payment provider for a real virtual account; fall back to a local one
+    # if it is unreachable, so approval never fails on a provider outage.
+    from paysplit.providers.hepaid import HePaidProvider
+    from paysplit.services.accounts import provision_salary_account
+
+    provision_salary_account(session, user, provider=HePaidProvider())
     session.commit()
 
     # Verification result is an FR-24 event. Best-effort: the status is already

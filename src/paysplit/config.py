@@ -86,6 +86,11 @@ class Settings(BaseSettings):
     # switched on by forgetting something.
     expose_verification_token: bool = False
 
+    # Sentry is optional: set the DSN to enable error tracking. If the SDK is
+    # not installed the app logs a warning and continues, so an uninstalled
+    # optional dependency can never stop the service booting.
+    sentry_dsn: str = ""
+
     @field_validator("secret_key")
     @classmethod
     def key_must_be_strong(cls, value: str) -> str:
