@@ -112,18 +112,29 @@ def _engine():
 
 @pytest.fixture()
 def session(_engine):
-    """A clean schema per test.
+    """A guaranteed-clean schema per test.
 
-    drop_all + create_all rather than a transaction rollback because DDL inside
-    a rolled-back transaction leaves Postgres in a state the next test trips on.
-    Cheap enough against one shared engine.
+    `drop_all` alone is not enough here, and the failure it leaves is confusing:
+    Postgres ENUM types (`kyc_status`, `split_status`, ...) live in the SCHEMA,
+    not inside a table. A run that fails part-way can leave the types behind
+    while the tables are gone, so the next `create_all` dies with
+    "duplicate key value violates unique constraint pg_type_typname_nsp_index".
+
+    Dropping and recreating the schema clears tables AND types in one atomic
+    operation, so there is no half-state to inherit. Only ever runs against the
+    test database - conftest refuses anything else.
     """
+    from sqlalchemy import text
     from sqlalchemy.orm import Session
 
     from paysplit.db.models import Base
 
-    Base.metadata.drop_all(_engine)
+    with _engine.begin() as conn:
+        conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
+        conn.execute(text("CREATE SCHEMA public"))
+
     Base.metadata.create_all(_engine)
+
     with Session(_engine) as s:
         yield s
         s.rollback()
