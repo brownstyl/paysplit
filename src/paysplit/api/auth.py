@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from paysplit.auth.deps import current_user
@@ -129,15 +130,26 @@ def register(
     # somewhere to sit and be reversed out of.
     session.add(Account(user_id=user.id, kind=AccountKind.PROVIDER_CLEARING))
 
-    audit.record(session, user_id=user.id, action="account.registered", entity_type="user")
-    session.commit()
+    # The verification token is created INSIDE this transaction. Everything that
+    # touches the database commits together, so a failure here rolls the user
+    # back rather than leaving an account with no usable token. Sending the
+    # email happens after the commit, where it cannot undo the account.
+    token = verification.create_token(session, user=user)
 
-    # From settings, not the request: behind a proxy `request.base_url` reports
-    # http:// on an internal host, and the emailed link would be dead.
-    debug_token = verification.issue(
-        session, user=user, base_url=get_settings().public_base_url
+    audit.record(session, user_id=user.id, action="account.registered", entity_type="user")
+
+    try:
+        session.commit()
+    except IntegrityError:
+        # Two concurrent registrations for the same address: the unique index is
+        # the real guard, the earlier check was only a courtesy.
+        session.rollback()
+        raise _dupe_safe_error()
+
+    # Delivered after commit. A mail failure leaves a real, resendable account.
+    debug_token = verification.deliver_token(
+        user=user, token=token, base_url=get_settings().public_base_url
     )
-    session.commit()
 
     return _profile(user, verification_token=debug_token)
 
@@ -237,10 +249,14 @@ def resend_verification(
     if user.email_verified:
         return {"status": "already_verified"}
 
-    debug_token = verification.issue(
-        session, user=user, base_url=get_settings().public_base_url
-    )
+    # Same split as registration: create the token in the transaction, commit,
+    # then deliver. A mail failure here must not lose the new token.
+    token = verification.create_token(session, user=user)
     session.commit()
+
+    debug_token = verification.deliver_token(
+        user=user, token=token, base_url=get_settings().public_base_url
+    )
 
     return {"status": "sent", "debug_token": debug_token} if debug_token else {"status": "sent"}
 
