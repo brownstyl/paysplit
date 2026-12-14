@@ -23,7 +23,8 @@ from sqlalchemy.orm import Session
 
 from paysplit.auth.deps import require_verified_user
 from paysplit.api.transactions import DIRECTION
-from paysplit.db.models import Account, LedgerEntry, Userfrom paysplit.db.session import get_session
+from paysplit.db.models import Account, LedgerEntry, User
+from paysplit.db.session import get_session
 
 router = APIRouter(tags=["receipts"])
 
