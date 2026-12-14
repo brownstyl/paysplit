@@ -1,0 +1,69 @@
+"""Application entrypoint."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from paysplit.api.auth import router as auth_router
+from paysplit.api.dashboard import router as dashboard_router
+from paysplit.api.destinations import router as destinations_router
+from paysplit.api.receipts import router as receipts_router
+from paysplit.api.sandbox import router as sandbox_router
+from paysplit.api.splits import router as splits_router
+from paysplit.api.transactions import router as transactions_router
+from paysplit.api.wallet_moves import router as wallet_moves_router
+from paysplit.api.webhooks import router as webhooks_router
+from paysplit.config import get_settings
+
+log = logging.getLogger("paysplit")
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Create the schema on boot when explicitly asked.
+
+    `create_all` is idempotent: it creates missing tables and leaves existing
+    ones alone. It is not a migration strategy — it won't alter a column that
+    changed type — which is why it's behind a flag rather than always on. For
+    the demo it means a fresh database comes up working instead of answering
+    every request with `relation "users" does not exist`.
+    """
+    if settings.auto_create_schema:
+        from paysplit.db.models import Base
+        from paysplit.db.session import get_engine
+
+        Base.metadata.create_all(get_engine())
+        log.warning("AUTO_CREATE_SCHEMA is on: schema created/verified at startup")
+
+    yield
+
+
+app = FastAPI(
+    title="PaySplit API",
+    version="0.1.0",
+    description=(
+        "Automatic salary splitting. Salary lands in a dedicated virtual "
+        "account, confirmed rules run in priority order, and every movement "
+        "is recorded in a double-entry ledger."
+    ),
+    lifespan=lifespan,
+)
+
+app.include_router(auth_router)
+app.include_router(dashboard_router)
+app.include_router(destinations_router)
+app.include_router(splits_router)
+app.include_router(transactions_router)
+app.include_router(wallet_moves_router)
+app.include_router(receipts_router)
+app.include_router(sandbox_router)
+app.include_router(webhooks_router)
+
+
+@app.get("/health", tags=["meta"])
+def health() -> dict[str, str]:
+    return {"status": "ok"}

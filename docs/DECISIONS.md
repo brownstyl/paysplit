@@ -232,4 +232,121 @@ only the index stops them. The check is UX, the index is correctness.
 **Rejected:** relying on the service layer alone. It works flawlessly right up until the
 one concurrent request it was never tested against.
 
+---
 
+## 2026-12-13 — Webhooks record first, then act, in one transaction
+
+A webhook handler has to answer two questions: "have I seen this before?" and "what should
+I do?". Getting the order wrong is how duplicate events become double payments.
+
+So the handler inserts the event with its provider id, and a unique constraint on
+(provider, provider_event_id) rejects the replay. Only then does it look up the transfer
+and settle it. The insert and the settlement share **one** commit.
+
+I wrote it with two commits first and it was wrong: if the process died between
+"mark processed" and "actually do the work", the event would look handled forever and the
+money would sit in clearing with nobody to notice. One commit means the event is either
+fully handled or fully unhandled, and a retry finds it unhandled.
+
+The response is 200 for a duplicate, not 409. The provider did nothing wrong and should
+stop retrying; telling it "conflict" invites more retries of an event we already handled.
+
+**Rejected:** processing the split inline in the webhook. Provider webhooks have short
+retry windows, and a split involves several outgoing provider calls. Doing that work
+inside the handler means the provider times out and retries while we are mid-split, which
+is the exact scenario idempotency is supposed to protect against but shouldn't be asked
+to carry alone. The webhook marks the salary confirmed; the worker splits.
+
+---
+
+## 2026-12-13 — Webhook payloads are not trusted for amounts
+
+A valid signature proves the message came from the provider. It does not prove the
+numbers in it are the ones we recorded. The handler looks up our own transfer or salary
+by reference and uses the amount we stored.
+
+Otherwise a single mishandled payload field — a naira amount where kobo was expected, an
+"amount" that is actually a cumulative total — could settle a 5,000 kobo transfer as
+5,000,000. Signature verification and amount validation are different jobs.
+
+**Rejected:** accepting `data.amount` from the webhook and comparing it to ours. Comparing
+is better than trusting, but the only safe source for "how much did we send" is our own
+row, so that is what settles it.
+
+---
+
+## 2026-12-13 — Test fixtures refuse to run against anything but a test database
+
+The ledger and split tests do `drop_all` then `create_all` so each case starts clean. That
+is right for a scratch database and it is a loaded gun aimed at a real one, because the
+obvious way to make the tests run is to point them at whatever `DATABASE_URL` happens to
+hold — and at 2am that is the deployment database.
+
+So `conftest.py` refuses to start if `TEST_DATABASE_URL` doesn't look like a throwaway
+(database name containing "test", or a localhost host), and it deliberately does *not*
+fall back to `DATABASE_URL`. A test run that errors out is annoying; a test run that
+drops production is a different category of problem.
+
+**Rejected:** falling back to `DATABASE_URL` when `TEST_DATABASE_URL` is unset. It makes
+`pytest` work out of the box, which is exactly the property that makes the mistake easy.
+
+---
+
+## 2026-12-13 — Supabase for Postgres, not a local server
+
+The scope document lists Supabase among the free hosting/database options, and the whole
+project has to run on free tools. So the database is a Supabase project: a real hosted
+Postgres, reachable from the deployment, with no local server to install or keep alive.
+
+Two URLs, because they do different jobs. The app uses Supabase's connection pooler
+(port 6543) — that is what the pooler is for, and it keeps the app inside Supabase's
+connection limits. The test suite uses a **direct** connection (port 5432) to a separate
+`paysplit_test` database, because the suite drops and recreates every table and because
+the transaction-mode pooler doesn't do prepared statements well.
+
+I had briefly added a `docker-compose.yml` to run Postgres locally. I removed it: nobody
+asked for a local database, the brief doesn't mention Docker, and a container that only
+works on the machine it was written on isn't part of the deliverable.
+
+**Rejected:** SQLite for tests. No row locks, so the locking tests would pass and prove
+nothing.
+
+**Rejected:** one shared database for app and tests. The suite's `drop_all` would erase
+whatever was there. Separate database, separate URL, and `conftest.py` checks the name
+before it runs.
+
+---
+
+## 2026-12-14 — Idempotency is per salary payment, not per pay cycle
+
+The original schema had a unique constraint on `salary_payments (user_id, pay_cycle)`.
+That was wrong in a way that loses real money: if an employer pays twice in a month — a
+bonus, a correction, a split payroll run — the second deposit is a genuine credit, and
+rejecting it because the month is "taken" means the user's money never arrives.
+
+So the rule is now:
+
+- **Deposits are deduplicated per payment**, on `provider_reference` alone. Every real
+  credit is recorded.
+- **Automatic splits are limited to one per user per pay cycle**, enforced by a partial
+  unique index on `split_executions (user_id, pay_cycle) WHERE trigger = 'automatic'`.
+- A second deposit in the same cycle is recorded, marked confirmed, and left
+  **unallocated**. It can be split by manual Run Now, and never automatically.
+- **A given payment can never be split twice** — `split_executions.salary_payment_id` is
+  unique, which covers manual runs too.
+
+Why a partial index rather than a "has this cycle run?" check in the service: two workers
+processing two deposits at the same moment both read "no automatic split yet" and both
+proceed. Only the database can settle that race. The service check still exists — it gives
+a clean `cycle_already_split` answer instead of an exception — but it is not the guarantee.
+
+`pay_cycle` on a salary payment is now a label, not a lock. Copying it onto the execution
+is what lets the index work without a join.
+
+**Rejected:** keeping the per-cycle constraint and silently dropping the second deposit.
+Losing a confirmed credit is worse than an unallocated balance, and it's the kind of bug
+that surfaces as a support ticket months later.
+
+**Rejected:** allowing unlimited automatic splits per cycle. Two deposits would each run
+the full rule set, which pays every beneficiary twice in the same month — the exact
+double-disbursement the brief calls out.

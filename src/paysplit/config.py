@@ -1,0 +1,80 @@
+"""Configuration.
+
+Everything comes from the environment. Nothing has a real default that would
+let the app run insecurely by accident: SECRET_KEY has no fallback, so a
+deployment that forgets it fails to start instead of signing tokens with a
+guessable string.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_env: str = "development"
+    app_name: str = "PaySplit"
+
+    # No defaults on these two. The app refuses to boot rather than signing
+    # tokens with a guessable key or connecting to a localhost database.
+    secret_key: str = Field(...)
+    database_url: str = Field(...)
+
+    access_token_ttl_minutes: int = 60
+    refresh_token_ttl_days: int = 30
+    algorithm: str = "HS256"
+
+    db_pool_size: int = 10
+    db_max_overflow: int = 5
+
+    hepaid_key: str = ""
+    hepaid_base_url: str = ""
+    hepaid_webhook_secret: str = ""
+
+    # Enables the sandbox endpoints that stand in for provider callbacks
+    # (email verification, KYC approval, pay-in). Off by default; the deployed
+    # demo sets it explicitly. These simulate a provider, they don't bypass a
+    # check — see docs/DECISIONS.md.
+    sandbox_mode: bool = False
+
+    # Create tables on startup if they're missing. Off by default because it is
+    # not a migration strategy; on for the demo so a fresh database boots into a
+    # working state instead of 500ing on the first query.
+    auto_create_schema: bool = False
+
+    smtp_host: str = "smtp.zeptomail.com"
+    smtp_port: int = 587
+    smtp_user: str = "emailapikey"
+    smtp_password: str = ""
+    mail_from: str = "noreply@talentnation.ai"
+
+    @field_validator("secret_key")
+    @classmethod
+    def key_must_be_strong(cls, value: str) -> str:
+        # An empty string satisfies "required", so a blank SECRET_KEY= would
+        # otherwise boot happily and sign every token with nothing. Refuse.
+        if len(value) < 32:
+            raise ValueError(
+                "SECRET_KEY must be at least 32 characters. "
+                "Generate one with: openssl rand -hex 32"
+            )
+        return value
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.lower() == "production"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

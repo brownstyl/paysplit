@@ -1,0 +1,54 @@
+# Render deployment.
+#
+# Free plan, region chosen to sit beside the Supabase project (eu-west-1) so
+# database round-trips stay inside Europe. Names and plans are placeholders you
+# can rename.
+#
+# Secrets are set in the Render dashboard, never here. `sync: false` means
+# "prompt for this value, don't store it in the repo".
+
+services:
+  - type: web
+    name: paysplit-api
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install .
+    # $PORT is provided by Render. Binding 0.0.0.0 is required or the health
+    # check can't reach the process.
+    startCommand: uvicorn paysplit.api.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13"
+      - key: APP_ENV
+        value: production
+      # Enables the sandbox endpoints that stand in for provider callbacks
+      # (email verification, KYC approval, salary pay-in). See
+      # docs/DECISIONS.md for why these are gated rather than always on.
+      - key: SANDBOX_MODE
+        value: "true"
+      # Creates missing tables at startup so the first deploy works without a
+      # manual schema step. Not a migration tool - see main.py.
+      - key: AUTO_CREATE_SCHEMA
+        value: "true"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: HEPAID_KEY
+        sync: false
+      - key: HEPAID_BASE_URL
+        value: https://api.hepaid.tobee.dev
+      - key: HEPAID_WEBHOOK_SECRET
+        sync: false
+      - key: SMTP_HOST
+        value: smtp.zeptomail.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        value: emailapikey
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: MAIL_FROM
+        value: noreply@talentnation.ai
