@@ -34,11 +34,14 @@ services:
         value: "true"
       - key: SECRET_KEY
         generateValue: true
-      # Absolute URL used in emailed verification links. Must be the public
-      # Render URL, not localhost - otherwise every link in every email is dead.
-      # Replace with your actual service URL.
+      # Absolute URL used in emailed links and in scripts that call the API.
+      # Must be THIS service's public URL, not localhost and not a placeholder.
       - key: PUBLIC_BASE_URL
-        value: https://paysplit-api.onrender.com
+        value: https://paysplit-feq5.onrender.com
+      # Render blocks outbound SMTP ports, so mail goes over ZeptoMail's HTTPS
+      # API instead. "smtp" here would silently send nothing.
+      - key: MAIL_TRANSPORT
+        value: api
       - key: DATABASE_URL
         sync: false
       - key: HEPAID_KEY
