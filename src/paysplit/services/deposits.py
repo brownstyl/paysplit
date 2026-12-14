@@ -17,6 +17,7 @@ just isn't auto-split.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -39,6 +40,8 @@ from paysplit.services.split_service import (
     execute_split,
     _pg_constraint,
 )
+
+log = logging.getLogger("paysplit.deposits")
 
 
 @dataclass(frozen=True)
@@ -156,6 +159,7 @@ def record_deposit(
             unallocated_reason="cycle_already_split",
         )
     except (InsufficientBalance, NotEligible) as exc:
+        _notify_salary_received(session, user=user, salary=salary)
         return IntakeResult(
             salary=salary,
             duplicate=False,
@@ -163,7 +167,20 @@ def record_deposit(
             unallocated_reason=f"not_executed: {exc}",
         )
 
+    # The salary landed; tell them. Sent after the split so the user gets one
+    # notification describing the whole cycle rather than two in a row.
+    _notify_salary_received(session, user=user, salary=salary)
     return IntakeResult(salary=salary, duplicate=False, execution=execution)
+
+
+def _notify_salary_received(session: Session, *, user: User, salary: SalaryPayment) -> None:
+    """Best-effort. The deposit is already recorded, so mail cannot undo it."""
+    try:
+        from paysplit.services import notifications
+
+        notifications.salary_received(user=user, salary=salary)
+    except Exception:  # pragma: no cover
+        log.exception("salary notification failed for %s", salary.id)
 
 
 def next_unsplit_payment(session: Session, user_id) -> SalaryPayment | None:
